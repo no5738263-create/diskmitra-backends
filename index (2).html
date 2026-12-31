@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DISKMITRA: File Link Downloader</title>
+<style>
+:root{--bg:#f4f6ff;--card:#fff;--text:#0b1437;--muted:#566087;--line:#d9defa;--blue:#2563ff}
+.dark{--bg:#080f2b;--card:#111b45;--text:#fff;--muted:#aab4de;--line:#28346b}
+*{box-sizing:border-box;margin:0}
+body{font:16px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--text);min-height:100vh}
+main,nav{max-width:640px;margin:auto;padding:16px}
+nav{display:flex;justify-content:space-between;align-items:center}
+.logo{display:flex;gap:8px;align-items:center;font-weight:800;font-size:20px}
+.disk{width:30px;height:30px;border-radius:50%;background:conic-gradient(var(--blue),#a78bfa,var(--blue));-webkit-mask:radial-gradient(circle,#0000 22%,#000 25%)}
+h1{font-size:clamp(28px,8vw,44px);line-height:1.1;margin:32px 0 10px}
+p{color:var(--muted)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:18px;margin-top:22px}
+input,button,.btn{font:inherit;width:100%;border-radius:14px;padding:15px;border:1px solid var(--line);margin-top:10px}
+input{background:var(--bg);color:var(--text)}
+button,.btn{display:block;text-align:center;text-decoration:none;cursor:pointer;background:var(--card);color:var(--text);font-weight:700}
+.main{background:linear-gradient(100deg,var(--blue),#7c5cff);color:#fff;border:0}
+nav button{width:auto;margin:0;padding:8px 14px}
+#preview>*{width:100%;max-height:260px;object-fit:contain;border-radius:12px;margin-bottom:12px}
+#name{word-break:break-all;font-size:19px}
+#load .disk{width:56px;height:56px;margin:auto;animation:spin 1s linear infinite}
+#error{color:#e5484d;margin-top:14px}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){#load .disk{animation:none}}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<nav><span class="logo"><span class="disk"></span>DISKMITRA</span><button id="theme">Theme</button></nav>
+<main>
+<section id="home">
+<h1>Your file, straight from its link</h1>
+<p>Paste a direct file link or a public Dropbox link.</p>
+<form class="card" id="form">
+<input id="url" type="url" required placeholder="Paste Your File Link Here" aria-label="File link">
+<button class="main" id="go">Generate Download Link</button>
+<p id="error" role="alert"></p>
+</form>
+</section>
+<div id="load" class="card" hidden><div class="disk"></div><p style="text-align:center">Checking your link…</p></div>
+<section id="result" class="card" hidden>
+<div id="preview"></div>
+<h2 id="name"></h2>
+<p id="meta"></p>
+<a class="btn main" id="dl">Download Now</a>
+<button id="copy">Copy Link</button>
+<button id="back">Back to Home</button>
+</section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const root = document.documentElement;
+let saved; try { saved = localStorage.theme; } catch {}
+root.classList.toggle('dark', saved ? saved === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches);
+$('theme').onclick = () => { const d = root.classList.toggle('dark'); try { localStorage.theme = d ? 'dark' : 'light'; } catch {} };
+const show = id => ['home','load','result'].forEach(x => $(x).hidden = x !== id);
+const size = n => { if (!n) return 'Size unknown'; const i = Math.min(3, Math.floor(Math.log(n) / Math.log(1024))); return (n / 1024 ** i).toFixed(i ? 1 : 0) + ' ' + ['B','KB','MB','GB'][i]; };
+function render(f) {
+  const link = '/api/download/' + f.id;
+  $('name').textContent = f.name;
+  $('meta').textContent = `${size(f.size)}, ${f.type}, via ${f.provider}`;
+  $('dl').href = link;
+  $('preview').replaceChildren();
+  if (f.preview) {
+    const kind = f.type.split('/')[0];
+    const el = document.createElement(kind === 'image' ? 'img' : kind);
+    el.src = link + '?inline=1'; el.controls = true; el.alt = 'File preview';
+    $('preview').append(el);
+  }
+  $('copy').textContent = 'Copy Link';
+  $('copy').onclick = async () => {
+    const share = location.origin + '/v/' + f.id;
+    try { await navigator.clipboard.writeText(share); $('copy').textContent = 'Link copied'; }
+    catch { $('copy').textContent = share; }
+  };
+  show('result');
+}
+async function load(url, options) {
+  $('error').textContent = ''; show('load');
+  try {
+    const r = await fetch(url, options);
+    const text = await r.text();
+    let f;
+    try { f = JSON.parse(text); } catch {
+      throw new Error([404, 405, 200].includes(r.status)
+        ? `The download service was not found (status ${r.status}). This site must run as a Node web service, not a static site.`
+        : `The server is starting or unavailable (status ${r.status}). Wait a minute and try again.`);
+    }
+    if (!r.ok) throw new Error(f.error || 'Request failed. Try again.');
+    if (location.pathname !== '/v/' + f.id) history.pushState(null, '', '/v/' + f.id);
+    render(f);
+  } catch (err) { show('home'); $('error').textContent = err.message || 'Network error. Try again.'; }
+}
+$('form').onsubmit = e => { e.preventDefault(); load('/api/info', { method: 'POST', body: JSON.stringify({ url: $('url').value }) }); };
+$('back').onclick = () => { history.pushState(null, '', '/'); $('preview').replaceChildren(); $('url').value = ''; show('home'); };
+onpopstate = () => location.reload();
+if (location.pathname.startsWith('/v/')) load('/api/share/' + encodeURIComponent(location.pathname.split('/')[2]));
+</script>
+</body>
+</html>
